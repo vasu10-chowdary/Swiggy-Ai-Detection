@@ -1,0 +1,83 @@
+version: '3.9'
+
+services:
+  # ── PostgreSQL Database ──────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: fakeproof_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: fakeproof
+      POSTGRES_PASSWORD: fakeproof_pass
+      POSTGRES_DB: fakeproofdb
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fakeproof -d fakeproofdb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - fakeproof_net
+
+  # ── FastAPI Backend ──────────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: fakeproof_backend
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://fakeproof:fakeproof_pass@postgres:5432/fakeproofdb
+      SECRET_KEY: ${SECRET_KEY:-change_me_in_production_use_secrets_token_hex_32}
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DEBUG: ${DEBUG:-false}
+      CORS_ORIGINS: '["http://localhost:3000","http://localhost:5173","http://localhost:80"]'
+      UPLOAD_DIR: /app/data/uploads
+      HEATMAP_DIR: /app/data/heatmaps
+      REPORTS_DIR: /app/data/reports
+      FAISS_INDEX_PATH: /app/data/faiss_index
+    volumes:
+      - app_data:/app/data
+      - ./backend:/app
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - fakeproof_net
+
+  # ── React Frontend (Nginx) ───────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: fakeproof_frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    depends_on:
+      - backend
+    networks:
+      - fakeproof_net
+
+# ── Volumes ───────────────────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+    driver: local
+  app_data:
+    driver: local
+
+# ── Networks ──────────────────────────────────────────────────────────────────
+networks:
+  fakeproof_net:
+    driver: bridge
